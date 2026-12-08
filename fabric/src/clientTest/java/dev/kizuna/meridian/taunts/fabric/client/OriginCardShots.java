@@ -17,10 +17,16 @@ import net.minecraft.locale.Language;
  * 先等它弹出来截一张候选总览；再对四个出身各用出身附属的调试指令定一次、用 {@code meridian body origin} 打开
  * 选定后只读的那一张，各截一张；最后合上界面，交回气泡用例。截图写进 {@code bubble-screens/origin-*.png}，
  * 每张对应的出身名字写进 {@code origins.txt}。
+ * 截的是旧版界面的出身卡：玩家缺省用新版（签筒），所以先切到旧版，拍完切回进来时的那一版。
  */
 final class OriginCardShots {
     // 界面类在出身附属里，Taunts 不编译依赖它，按类名认。
     private static final String SCREEN_CLASS = "dev.kizuna.meridian.origin.fabric.client.OriginScreen";
+    // 新版（签筒）的选出身界面；切到旧版之前候选要是已经弹出来，开着的就是它。
+    private static final String LOTS_CLASS = "dev.kizuna.meridian.origin.fabric.client.OriginLotsScreen";
+    // 界面框架同样不在编译依赖里，按类名调它切换界面版本的入口。
+    private static final String UI_CLIENT = "dev.kizuna.inventoryui.client.InventoryUiClient";
+    private static final String CLASSIC = "CLASSIC";
     // 最后定成平常出身：没有仇家，后面风声招来的那一场不受出身的仇家打扰。
     private static final List<String> ORIGINS = List.of("meridian_humanoid:reborn",
             "meridian_story:grave_keeper", "meridian_story:lone_star", "meridian_story:ordinary");
@@ -38,6 +44,8 @@ final class OriginCardShots {
     private int sentTick;
     private int index;
     private CompletableFuture<Integer> command;
+    private String usualVersion;
+    private boolean reasked;
 
     private enum Phase { OFFER, CHOOSE, OPENED, CLOSING, CAPTURING, DONE }
 
@@ -73,7 +81,17 @@ final class OriginCardShots {
 
     private void awaitOffer(Minecraft client) throws Exception {
         // 进服后服务端等身体建好才发候选，界面自己弹出来；排好版、画过几帧再截总览。
+        if (usualVersion == null) {
+            usualVersion = switchVersion(CLASSIC);
+        }
         if (!originScreen(client.gui.screen())) {
+            if (!reasked && client.gui.screen() != null
+                    && client.gui.screen().getClass().getName().equals(LOTS_CLASS)) {
+                // 候选在切版本之前就按新版弹出来了：合上它，让服务端把同一批候选再发一遍，这回开的是旧版。
+                reasked = true;
+                client.gui.setScreen(null);
+                client.player.connection.sendCommand("meridian body origin");
+            }
             if (ticks > OFFER_TICKS) {
                 throw new IllegalStateException("进服以后一直没弹出选出身的界面");
             }
@@ -130,16 +148,31 @@ final class OriginCardShots {
         capture(client, shot, index < ORIGINS.size() ? Phase.CHOOSE : Phase.CLOSING);
     }
 
-    private void close(Minecraft client) {
-        // 合上界面，过几帧（抬头显示恢复）再交回气泡用例。
+    private void close(Minecraft client) throws Exception {
+        // 合上界面，把界面版本切回进来时的那一版，过几帧（抬头显示恢复）再交回气泡用例。
         if (client.gui.screen() != null) {
             client.gui.setScreen(null);
+            switchVersion(usualVersion);
             markTick = ticks;
             return;
         }
         if (ticks - markTick >= SETTLE_TICKS) {
             finish(null);
         }
+    }
+
+    private static String switchVersion(String name) throws ReflectiveOperationException {
+        // 切到叫这个名字的界面版本，交回切之前那一版的名字。
+        Object runtime = Class.forName(UI_CLIENT).getMethod("runtime").invoke(null);
+        Enum<?> before = (Enum<?>) runtime.getClass().getMethod("uiVersion").invoke(runtime);
+        Class<?> versions = before.getDeclaringClass();
+        for (Object version : versions.getEnumConstants()) {
+            if (((Enum<?>) version).name().equals(name)) {
+                runtime.getClass().getMethod("uiVersion", versions).invoke(runtime, version);
+                return before.name();
+            }
+        }
+        throw new IllegalStateException("界面框架没有这一版：" + name);
     }
 
     private static boolean originScreen(Screen screen) {
